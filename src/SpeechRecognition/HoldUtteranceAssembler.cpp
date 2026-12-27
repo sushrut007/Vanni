@@ -84,13 +84,17 @@ HoldUtteranceAssembler::FeedResult HoldUtteranceAssembler::feed(const short* sam
         }
     }
 
-    if (!m_heardSpeech || m_buffer.size() < bytesFor(kMaxPartMs))
+    const bool hasPauseCut = m_cutAtBytes > 0 && m_cutAtBytes < m_buffer.size();
+    const bool earlyPauseDue = hasPauseCut && m_speechAfterCut
+                               && m_buffer.size() >= bytesFor(kEarlyPausePartMs);
+    const bool ceilingDue = m_buffer.size() >= bytesFor(kMaxPartMs);
+    if (!m_heardSpeech || (!earlyPauseDue && !ceilingDue))
         return result;
 
     // Z-4: the part is sent whole and collecting goes on. Cut at the latest pause
     // when there is one; otherwise (speech with no pause for the whole part) at
     // the end of the buffer.
-    const bool atPause = m_cutAtBytes > 0 && m_cutAtBytes < m_buffer.size();
+    const bool atPause = hasPauseCut;
     const qsizetype cut = atPause ? m_cutAtBytes : m_buffer.size();
     result.part = sliceOf(m_buffer.left(cut));
     m_buffer = m_buffer.mid(cut);
@@ -107,8 +111,7 @@ std::optional<HoldUtteranceAssembler::Slice> HoldUtteranceAssembler::takeFinal()
 {
     std::optional<Slice> out;
     // R-1: the rest is sent whenever it holds speech, padded when it is short.
-    if (m_heardSpeech || SpeechSliceAssembler::holdsSpeech(m_buffer)
-        || m_buffer.size() > bytesFor(kLeadInMs)) {
+    if (m_heardSpeech || SpeechSliceAssembler::holdsSpeech(m_buffer)) {
         out = sliceOf(SpeechSliceAssembler::padToFinalLength(m_buffer));
     }
     reset();

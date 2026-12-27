@@ -42,7 +42,7 @@ inline QString displayFromLanguageCode(const QString& code,
         {"bs","Bosnian"},{"bg","Bulgarian"},{"my","Burmese"},{"ca","Catalan"},
         {"hr","Croatian"},{"cs","Czech"},{"et","Estonian"},{"fa","Farsi"},
         {"fi","Finnish"},{"gl","Galician"},{"ka","Georgian"},{"el","Greek"},
-        {"gu","Gujarati"},{"ht","HaitianCreole"},{"he","Hebrew"},{"hi","Hindi"},
+        {"gu","Gujarati"},{"ht","HaitianCreole"},{"he","Hebrew"},{"hi","Hindi"},{"hinglish","Hinglish"},
         {"hu","Hungarian"},{"is","Icelandic"},{"id","Indonesian"},
         // Session 596 review, B-17: the speech model names Javanese "jw".
         {"jw","Javanese"},{"kn","Kannada"},{"kk","Kazakh"},{"km","Khmers"},
@@ -91,6 +91,11 @@ inline QString resourceCodeFromDisplayName(const QString& displayName)
     if (d == "portuguese") return QStringLiteral("Pt");
     if (d == "italian")    return QStringLiteral("It");
     return QStringLiteral("En");
+}
+
+inline bool isHinglishCode(const QString& code)
+{
+    return code.trimmed().compare(QLatin1String("hinglish"), Qt::CaseInsensitive) == 0;
 }
 
 /**
@@ -176,6 +181,7 @@ inline QString languageCodeFromDisplay(const QString& display)
         {"haitiancreole","ht"},
         {"hebrew","he"},
         {"hindi","hi"},
+        {"hinglish","hinglish"},
         {"hungarian","hu"},
         {"icelandic","is"},
         {"indonesian","id"},
@@ -342,7 +348,7 @@ inline const QStringList& additionalDictationLanguages()
         QStringLiteral("Dutch"), QStringLiteral("Estonian"), QStringLiteral("Farsi"),
         QStringLiteral("Finnish"), QStringLiteral("Galician"), QStringLiteral("Georgian"),
         QStringLiteral("Greek"), QStringLiteral("Gujarati"), QStringLiteral("HaitianCreole"),
-        QStringLiteral("Hebrew"), QStringLiteral("Hindi"),
+        QStringLiteral("Hebrew"), QStringLiteral("Hindi"), QStringLiteral("Hinglish"),
         QStringLiteral("Hungarian"), QStringLiteral("Icelandic"), QStringLiteral("Indonesian"),
         QStringLiteral("Japanese"), QStringLiteral("Javanese"), QStringLiteral("Kannada"),
         QStringLiteral("Kazakh"), QStringLiteral("Khmers"), QStringLiteral("Korean"),
@@ -456,7 +462,8 @@ inline const char* const* translatableLanguageNames(int& count)
         QT_TRANSLATE_NOOP("LanguageNames", "Galician"), QT_TRANSLATE_NOOP("LanguageNames", "Georgian"),
         QT_TRANSLATE_NOOP("LanguageNames", "Greek"), QT_TRANSLATE_NOOP("LanguageNames", "Gujarati"),
         QT_TRANSLATE_NOOP("LanguageNames", "Haitian Creole"), QT_TRANSLATE_NOOP("LanguageNames", "Hebrew"),
-        QT_TRANSLATE_NOOP("LanguageNames", "Hindi"), QT_TRANSLATE_NOOP("LanguageNames", "Hmong"),
+        QT_TRANSLATE_NOOP("LanguageNames", "Hindi"), QT_TRANSLATE_NOOP("LanguageNames", "Hinglish"),
+        QT_TRANSLATE_NOOP("LanguageNames", "Hmong"),
         QT_TRANSLATE_NOOP("LanguageNames", "Hungarian"), QT_TRANSLATE_NOOP("LanguageNames", "Icelandic"),
         QT_TRANSLATE_NOOP("LanguageNames", "Indonesian"), QT_TRANSLATE_NOOP("LanguageNames", "Japanese"),
         QT_TRANSLATE_NOOP("LanguageNames", "Javanese"), QT_TRANSLATE_NOOP("LanguageNames", "Kannada"),

@@ -175,10 +175,11 @@ bool WhisperRecognizer::initialize()
     connect(m_worker, &WhisperWorker::confidenceReady, this, &WhisperRecognizer::handleConfidence, Qt::QueuedConnection);
     connect(m_worker, &WhisperWorker::noticeReady, this, &WhisperRecognizer::handleNotice, Qt::QueuedConnection);
 
-    m_workerThread.start();
+    m_workerThread.start(QThread::HighPriority);
 
     if (m_worker) {
         QMetaObject::invokeMethod(m_worker, "setLanguage", Qt::QueuedConnection, Q_ARG(QString, m_language));
+        QMetaObject::invokeMethod(m_worker, "setHinglishRomanized", Qt::QueuedConnection, Q_ARG(bool, m_hinglishRomanized));
     }
 
     return true;
@@ -748,4 +749,16 @@ void WhisperRecognizer::setRawMode(bool enabled)
         return;
     }
     QMetaObject::invokeMethod(m_worker, "setRawMode", Qt::QueuedConnection, Q_ARG(bool, enabled));
+}
+
+void WhisperRecognizer::setHinglishRomanized(bool romanized)
+{
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_hinglishRomanized = romanized;
+    if (!m_worker) return;
+    if (QThread::currentThread() == m_worker->thread()) {
+        m_worker->setHinglishRomanized(romanized);
+        return;
+    }
+    QMetaObject::invokeMethod(m_worker, "setHinglishRomanized", Qt::QueuedConnection, Q_ARG(bool, romanized));
 }

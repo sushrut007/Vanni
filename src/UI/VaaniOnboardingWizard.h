@@ -14,6 +14,7 @@ class QProgressBar;
 class QPushButton;
 class QStackedWidget;
 class VaaniHotkeyCaptureField;
+class VaaniModelInfoCard;
 namespace Vaani {
 class VaaniModelDownloader;
 }
@@ -38,6 +39,8 @@ private:
     void buildPages();
     void refreshMicrophones();
     void refreshModelPage();
+    void updateModelStatusAndCard();
+    QStringList checkedLanguageCodes() const;
     void updateDefaultLangCombo();
     void saveLanguagesFromOnboarding();
     void updateNav();
@@ -48,6 +51,7 @@ private:
     QPushButton* m_back = nullptr;
     QPushButton* m_next = nullptr;
     QComboBox* m_modelCombo = nullptr;
+    VaaniModelInfoCard* m_modelInfoCard = nullptr;
     QLineEdit* m_langSearch = nullptr;
     QListWidget* m_langList = nullptr;
     QComboBox* m_defaultLangCombo = nullptr;

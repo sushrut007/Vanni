@@ -9,6 +9,7 @@ class QVBoxLayout;
 
 class VaaniCoreController;
 class VaaniHotkeyCaptureField;
+class VaaniModelInfoCard;
 class VaaniToggleSwitch;
 class QComboBox;
 class QLabel;
@@ -50,16 +51,20 @@ private:
     void buildUi();
     QFrame* addSection(const QString& title, QVBoxLayout* parentLayout);
     void refreshMicrophoneList();
+    void repopulateModelCombo(const QString& selectId);
     void refreshModelSection();
+    QStringList currentPrimaryLanguageCodes() const;
 
     VaaniCoreController* m_core = nullptr;
     QComboBox* m_languageCombo = nullptr;
+    QComboBox* m_hinglishStyleCombo = nullptr;
     QListWidget* m_primaryLangList = nullptr;
     QComboBox* m_addLangCombo = nullptr;
     QPushButton* m_addPrimaryBtn = nullptr;
     QPushButton* m_removePrimaryBtn = nullptr;
     QComboBox* m_micCombo = nullptr;
     QComboBox* m_modelCombo = nullptr;
+    VaaniModelInfoCard* m_modelInfoCard = nullptr;
     QLabel* m_modelStatus = nullptr;
     QProgressBar* m_modelProgress = nullptr;
     QPushButton* m_modelDownloadBtn = nullptr;

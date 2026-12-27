@@ -1,6 +1,7 @@
 #include "UI/VaaniHomeWindow.h"
 
 #include "Core/VaaniCoreController.h"
+#include "Models/VaaniModelCatalog.h"
 #include "Settings/VaaniSettingsDialog.h"
 #include "Settings/VaaniSettingsStore.h"
 #include "Settings/VaaniSettingsStyle.h"
@@ -452,7 +453,10 @@ void VaaniHomeWindow::refreshState()
 
     // Model badge
     const QString modelId = m_core->settings()->selectedModelId();
-    m_modelBadge->setText(modelId.isEmpty() ? QStringLiteral("Default") : modelId);
+    const QString modelTitle = modelId.isEmpty()
+        ? QStringLiteral("Default")
+        : Vaani::offerById(modelId).title;
+    m_modelBadge->setText(modelTitle);
 
     // Languages in combo box
     const QString curLang = m_core->settings()->dictationLanguageCode();
