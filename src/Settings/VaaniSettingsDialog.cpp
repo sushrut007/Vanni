@@ -8,6 +8,7 @@
 #include "Settings/VaaniHotkeyCaptureField.h"
 #include "Settings/VaaniSettingsStore.h"
 #include "Settings/VaaniSettingsStyle.h"
+#include "UI/VaaniModelInfoCard.h"
 #include "UI/VaaniToggleSwitch.h"
 #include "Utils/LanguageUtils.h"
 #include "Utils/VaaniAutoStartManager.h"
@@ -116,11 +117,11 @@ void VaaniSettingsDialog::buildUi()
         hint->setWordWrap(true);
         sectionBody(section)->addWidget(hint);
         m_modelCombo = new QComboBox(this);
-        for (const Vaani::ModelOffer& offer : Vaani::modelCatalog())
-            m_modelCombo->addItem(Vaani::formatModelChoiceLabel(offer), offer.id);
         connect(m_modelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
                 &VaaniSettingsDialog::onModelSelectionChanged);
         sectionBody(section)->addWidget(m_modelCombo);
+        m_modelInfoCard = new VaaniModelInfoCard(this);
+        sectionBody(section)->addWidget(m_modelInfoCard);
         m_modelStatus = new QLabel(this);
         m_modelStatus->setWordWrap(true);
         m_modelStatus->setProperty("class", QVariant(QStringLiteral("vaaniSettingsHint")));
@@ -150,7 +151,21 @@ void VaaniSettingsDialog::buildUi()
         const auto allLanguages = LanguageUtils::allSupportedLanguagesSorted();
         for (const auto& pair : allLanguages)
             m_languageCombo->addItem(pair.first, pair.second);
+        connect(m_languageCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            if (m_modelCombo)
+                repopulateModelCombo(m_modelCombo->currentData().toString());
+        });
         sectionBody(section)->addWidget(m_languageCombo);
+
+        sectionBody(section)->addWidget(new QLabel(tr("Hinglish Output Style"), this));
+        m_hinglishStyleCombo = new QComboBox(this);
+        m_hinglishStyleCombo->addItem(
+            tr("Romanized Latin (e.g. \"kal meeting 10 baje hai\")"),
+            static_cast<int>(VaaniSettingsStore::HinglishStyle::Romanized));
+        m_hinglishStyleCombo->addItem(
+            tr("Mixed Devanagari + English (e.g. \"कल meeting 10 बजे है\")"),
+            static_cast<int>(VaaniSettingsStore::HinglishStyle::MixedDevanagari));
+        sectionBody(section)->addWidget(m_hinglishStyleCombo);
 
         sectionBody(section)->addWidget(new QLabel(tr("Primary Languages (quick switch in system tray menu)"), this));
         m_primaryLangList = new QListWidget(this);
@@ -183,6 +198,8 @@ void VaaniSettingsDialog::buildUi()
             }
             auto* item = new QListWidgetItem(name, m_primaryLangList);
             item->setData(Qt::UserRole, code);
+            if (m_modelCombo)
+                repopulateModelCombo(m_modelCombo->currentData().toString());
         });
 
         connect(m_removePrimaryBtn, &QPushButton::clicked, this, [this]() {
@@ -191,8 +208,11 @@ void VaaniSettingsDialog::buildUi()
             if (m_primaryLangList->count() <= 1)
                 return;
             QListWidgetItem* item = m_primaryLangList->currentItem();
-            if (item)
+            if (item) {
                 delete item;
+                if (m_modelCombo)
+                    repopulateModelCombo(m_modelCombo->currentData().toString());
+            }
         });
     }
 
@@ -318,27 +338,66 @@ void VaaniSettingsDialog::refreshMicrophoneList()
         m_micCombo->setCurrentIndex(idx);
 }
 
+QStringList VaaniSettingsDialog::currentPrimaryLanguageCodes() const
+{
+    QStringList codes;
+    if (m_primaryLangList) {
+        for (int i = 0; i < m_primaryLangList->count(); ++i) {
+            const QString c = m_primaryLangList->item(i)->data(Qt::UserRole).toString();
+            if (!c.isEmpty() && !codes.contains(c))
+                codes.append(c);
+        }
+    }
+    if (m_languageCombo) {
+        const QString active = m_languageCombo->currentData().toString();
+        if (!active.isEmpty() && !codes.contains(active))
+            codes.prepend(active);
+    }
+    if (codes.isEmpty() && m_core)
+        codes = m_core->settings()->primaryLanguages();
+    return codes;
+}
+
+void VaaniSettingsDialog::repopulateModelCombo(const QString& selectId)
+{
+    if (!m_modelCombo)
+        return;
+
+    const Vaani::ModelRecommendation rec =
+        Vaani::recommendModelForLanguages(currentPrimaryLanguageCodes());
+
+    {
+        QSignalBlocker blocker(m_modelCombo);
+        m_modelCombo->clear();
+        for (const Vaani::ModelOffer& offer : Vaani::modelCatalog()) {
+            m_modelCombo->addItem(
+                Vaani::formatModelChoiceLabel(offer, offer.id == rec.modelId), offer.id);
+        }
+        int idx = m_modelCombo->findData(selectId);
+        if (idx < 0)
+            idx = m_modelCombo->findData(rec.modelId);
+        if (idx < 0)
+            idx = m_modelCombo->findData(Vaani::defaultModelOffer().id);
+        if (idx >= 0)
+            m_modelCombo->setCurrentIndex(idx);
+    }
+
+    refreshModelSection();
+}
+
 void VaaniSettingsDialog::refreshModelSection()
 {
     if (!m_modelCombo || !m_core)
         return;
 
-    const QString selectedId = m_core->settings()->selectedModelId();
-    {
-        QSignalBlocker blocker(m_modelCombo);
-        const int idx = m_modelCombo->findData(selectedId);
-        if (idx >= 0)
-            m_modelCombo->setCurrentIndex(idx);
-        else {
-            const int defIdx = m_modelCombo->findData(Vaani::defaultModelOffer().id);
-            if (defIdx >= 0)
-                m_modelCombo->setCurrentIndex(defIdx);
-        }
-    }
-
     const QString currentId = m_modelCombo->currentData().toString();
     const bool installed = Vaani::isModelInstalled(currentId);
-  const Vaani::ModelOffer offer = Vaani::offerById(currentId);
+    const Vaani::ModelOffer offer = Vaani::offerById(currentId);
+    const Vaani::ModelRecommendation rec =
+        Vaani::recommendModelForLanguages(currentPrimaryLanguageCodes());
+
+    if (m_modelInfoCard)
+        m_modelInfoCard->updateInfo(offer, rec);
 
     if (installed) {
         const bool active = m_core->settings()->selectedModelId() == currentId
@@ -347,17 +406,18 @@ void VaaniSettingsDialog::refreshModelSection()
         m_modelStatus->setProperty("class", QVariant(QStringLiteral("vaaniSettingsHint")));
         m_modelStatus->setText(active
             ? tr("%1 is installed and active.").arg(offer.whisperFileName)
-            : tr("%1 is installed. Save or download to apply if you changed selection.")
+            : tr("%1 is installed. Click Save Settings to switch to this model.")
                   .arg(offer.whisperFileName));
         m_modelProgress->setRange(0, 1);
         m_modelProgress->setValue(1);
         m_modelProgress->setFormat(QStringLiteral("100%"));
         m_modelDownloadBtn->setEnabled(false);
-        m_modelDownloadBtn->setText(tr("Download selected model"));
+        m_modelDownloadBtn->setText(tr("Installed"));
     } else {
+        m_modelStatus->setObjectName(QString());
         m_modelStatus->setProperty("class", QVariant(QStringLiteral("vaaniSettingsHint")));
         m_modelStatus->setText(
-            tr("%1 is not installed. Internet required (Whisper + Silero VAD).")
+            tr("%1 is not installed. Internet required once (Whisper + Silero VAD).")
                 .arg(offer.whisperFileName));
         m_modelProgress->setRange(0, 100);
         m_modelProgress->setValue(0);
@@ -417,17 +477,27 @@ void VaaniSettingsDialog::reloadFromStore()
 {
     VaaniSettingsStore* store = m_core->settings();
     refreshMicrophoneList();
-    refreshModelSection();
 
-    const int langIndex = m_languageCombo->findData(store->dictationLanguageCode());
-    if (langIndex >= 0)
-        m_languageCombo->setCurrentIndex(langIndex);
+    {
+        QSignalBlocker langBlocker(m_languageCombo);
+        const int langIndex = m_languageCombo->findData(store->dictationLanguageCode());
+        if (langIndex >= 0)
+            m_languageCombo->setCurrentIndex(langIndex);
+    }
+
+    if (m_hinglishStyleCombo) {
+        const int styleIdx = m_hinglishStyleCombo->findData(static_cast<int>(store->hinglishStyle()));
+        if (styleIdx >= 0)
+            m_hinglishStyleCombo->setCurrentIndex(styleIdx);
+    }
 
     m_primaryLangList->clear();
     for (const QString& code : store->primaryLanguages()) {
         auto* item = new QListWidgetItem(LanguageUtils::displayFromLanguageCode(code), m_primaryLangList);
         item->setData(Qt::UserRole, code);
     }
+
+    repopulateModelCombo(store->selectedModelId());
 
     const int micIndex = m_micCombo->findData(store->microphoneEndpointId());
     if (micIndex >= 0)
@@ -492,6 +562,10 @@ void VaaniSettingsDialog::onSave()
     const QString previousModelId = store->selectedModelId();
 
     store->setDictationLanguageCode(m_languageCombo->currentData().toString());
+    if (m_hinglishStyleCombo) {
+        store->setHinglishStyle(static_cast<VaaniSettingsStore::HinglishStyle>(
+            m_hinglishStyleCombo->currentData().toInt()));
+    }
 
     QStringList primaryCodes;
     for (int i = 0; i < m_primaryLangList->count(); ++i) {

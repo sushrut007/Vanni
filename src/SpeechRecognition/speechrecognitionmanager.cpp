@@ -2,10 +2,12 @@
 
 #include "AudioProcessing/AdaptiveProcessingManager.h"
 #include "AudioProcessing/audioprocessor.h"
+#include "Models/VaaniModelCatalog.h"
 #include "SpeechRecognition/WhisperRecognizer.h"
 #include "LanguageProcessing/LanguageDetector.h"
 #include "Utils/LanguageUtils.h"
 #include "Utils/VaaniLogging.h"
+#include "Utils/WhisperModelPaths.h"
 
 #include <QDebug>
 #include <QDir>
@@ -56,15 +58,22 @@ bool SpeechRecognitionManager::initialize(const QString& modelPath)
     m_modelDirectory = modelPath;
 
     QDir dir(modelPath);
-    const QStringList bins = dir.entryList({QStringLiteral("ggml-*.bin")}, QDir::Files);
-    for (const QString& name : bins) {
-        if (!name.contains(QStringLiteral("silero"), Qt::CaseInsensitive)) {
-            m_whisperModelPath = dir.filePath(name);
-            break;
+    const Vaani::ModelOffer selectedOffer = Vaani::offerById(Vaani::selectedModelId());
+    const QString expectedFile = dir.filePath(selectedOffer.whisperFileName);
+    if (QFile::exists(expectedFile)) {
+        m_whisperModelPath = expectedFile;
+    } else {
+        m_whisperModelPath.clear();
+        const QStringList bins = dir.entryList({QStringLiteral("ggml-*.bin")}, QDir::Files);
+        for (const QString& name : bins) {
+            if (!name.contains(QStringLiteral("silero"), Qt::CaseInsensitive)) {
+                m_whisperModelPath = dir.filePath(name);
+                break;
+            }
         }
+        if (m_whisperModelPath.isEmpty())
+            m_whisperModelPath = dir.filePath(QStringLiteral("ggml-base-q8_0.bin"));
     }
-    if (m_whisperModelPath.isEmpty())
-        m_whisperModelPath = dir.filePath(QStringLiteral("ggml-base-q8_0.bin"));
 
     if (!m_audioProcessor->initialize()) {
         m_engineFailure = EngineFailure::AudioSystem;
@@ -346,6 +355,12 @@ void SpeechRecognitionManager::setDictationLanguage(const QString& lang)
         m_dictationLanguage = lang;
     if (m_whisperRecognizer)
         m_whisperRecognizer->setLanguage(lang);
+}
+
+void SpeechRecognitionManager::setHinglishRomanized(bool romanized)
+{
+    if (m_whisperRecognizer)
+        m_whisperRecognizer->setHinglishRomanized(romanized);
 }
 
 QString SpeechRecognitionManager::getDictationLanguage() const

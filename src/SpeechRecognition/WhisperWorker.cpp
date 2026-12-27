@@ -17,6 +17,10 @@
 #include <QMetaObject>
 #include "Utils/VaaniLogging.h"
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
+
 QString cleanWhisperOutput(const QString& input, bool keepShort)
 {
     if (input.isEmpty()) {
@@ -107,6 +111,7 @@ WhisperCalls WhisperCalls::library()
     calls.tokenId = &whisper_full_get_token_id;
     calls.tokenP = &whisper_full_get_token_p;
     calls.tokenEot = &whisper_token_eot;
+    calls.segmentNoSpeechProb = &whisper_full_get_segment_no_speech_prob;
     calls.sileroLoads = &SileroVad::libraryLoads;
     return calls;
 }
@@ -126,6 +131,15 @@ WhisperWorker::WhisperWorker(whisper_context* ctx, const WhisperCalls& calls, QO
     // Bug 1 fix: initialize post-processor once at construction; context
     // state persists across calls within a session and is reset on resetState().
     m_postProcessor->initialize();
+
+#ifdef Q_OS_WIN
+    // Prevent Windows 11 EcoQoS background power throttling when Vaani is in the tray.
+    THREAD_POWER_THROTTLING_STATE throttling{};
+    throttling.Version = THREAD_POWER_THROTTLING_CURRENT_VERSION;
+    throttling.ControlMask = THREAD_POWER_THROTTLING_EXECUTION_SPEED;
+    throttling.StateMask = 0;
+    SetThreadInformation(GetCurrentThread(), ThreadPowerThrottling, &throttling, sizeof(throttling));
+#endif
 }
 
 void WhisperWorker::resetState()
@@ -210,6 +224,11 @@ void WhisperWorker::setRawMode(bool enabled)
     // if it were forgotten, which is the argument for recording it rather than
     // remembering it.
     m_rawMode.store(enabled, std::memory_order_relaxed);
+}
+
+void WhisperWorker::setHinglishRomanized(bool romanized)
+{
+    m_hinglishRomanized.store(romanized, std::memory_order_relaxed);
 }
 
 void WhisperWorker::updateProcessingConfig(const ProcessingConfig& config)
@@ -306,6 +325,213 @@ bool WhisperDecoding::sliceHoldsSpeech(const std::vector<float>& pcm)
     // 300 ms windows (4,800 samples at 16 kHz) every 100 ms -- the window the
     // recognizer's own tail check uses (SpeechSliceAssembler::kSilenceTailMs).
     return VoiceActivityDetector::detectSpeechInAnyWindow(pcm, 4800, 1600);
+}
+
+std::vector<float> WhisperDecoding::trimSilenceMargins(const std::vector<float>& pcm)
+{
+    constexpr size_t kMinSamples = 16000; // 1.0 s minimum for Whisper stability
+    constexpr size_t kWindow = 320;       // 20 ms at 16 kHz
+    constexpr size_t kLeadMargin = 2400;  // 150 ms
+    constexpr size_t kTailMargin = 5600;  // 350 ms (clean EOT runway)
+
+    const size_t n = pcm.size();
+    if (n <= kMinSamples)
+        return pcm;
+
+    size_t first = n;
+    size_t last = 0;
+    for (size_t i = 0; i + kWindow <= n; i += kWindow) {
+        double sumSq = 0.0;
+        for (size_t j = 0; j < kWindow; ++j) {
+            const double s = pcm[i + j];
+            sumSq += s * s;
+        }
+        if (std::sqrt(sumSq / kWindow) > 0.004) {
+            if (first == n)
+                first = i;
+            last = i + kWindow;
+        }
+    }
+
+    if (first >= last)
+        return pcm;
+
+    const size_t start = first > kLeadMargin ? first - kLeadMargin : 0;
+    const size_t end = std::min(n, last + kTailMargin);
+    if (end - start >= n - kWindow * 4)
+        return pcm;
+
+    std::vector<float> trimmed(pcm.begin() + start, pcm.begin() + end);
+    if (trimmed.size() < kMinSamples)
+        trimmed.resize(kMinSamples, 0.0f);
+    return trimmed;
+}
+
+namespace {
+
+QString stripPunctuationLower(const QString& s)
+{
+    QString out;
+    out.reserve(s.size());
+    for (const QChar ch : s) {
+        if (ch.isLetterOrNumber() || ch.isSpace())
+            out.append(ch.toLower());
+    }
+    return out.simplified();
+}
+
+bool wordsMatchNormalized(const QString& a, const QString& b)
+{
+    const QString na = stripPunctuationLower(a);
+    const QString nb = stripPunctuationLower(b);
+    return !na.isEmpty() && na == nb;
+}
+
+} // namespace
+
+QString WhisperDecoding::sanitizeTranscript(const QString& text,
+                                            const QString& activePrompt,
+                                            float confidence)
+{
+    QString out = text.trimmed();
+    if (out.isEmpty())
+        return QString();
+
+    // 1. Detect and strip/reject initial_prompt echoes (very common on silence in Whisper).
+    const QString normOut = stripPunctuationLower(out);
+    if (normOut.isEmpty())
+        return QString();
+
+    if (!activePrompt.trimmed().isEmpty()) {
+        const QString normPrompt = stripPunctuationLower(activePrompt);
+        if (!normPrompt.isEmpty()) {
+            const QStringList outWordsNorm = normOut.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+            if (normOut == normPrompt || (outWordsNorm.size() >= 4 && normPrompt.contains(normOut)))
+                return QString();
+
+            // If Whisper started by echoing the prompt before real speech, strip the prompt prefix.
+            if (normOut.startsWith(normPrompt)) {
+                const QStringList promptWords = activePrompt.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                QStringList outWords = out.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (outWords.size() > promptWords.size()) {
+                    outWords = outWords.mid(promptWords.size());
+                    out = outWords.join(QLatin1Char(' ')).trimmed();
+                    if (out.isEmpty())
+                        return QString();
+                } else {
+                    return QString();
+                }
+            } else {
+                // Reject if >= 83% of output words (>= 4 words) are verbatim words from the prompt at low confidence.
+                const QStringList promptWordsNorm = normPrompt.split(QLatin1Char(' '), Qt::SkipEmptyParts);
+                if (outWordsNorm.size() >= 4 && outWordsNorm.size() <= promptWordsNorm.size() + 2
+                    && (confidence <= 0.0f || confidence < 0.65f)) {
+                    int overlap = 0;
+                    for (const QString& w : outWordsNorm) {
+                        if (promptWordsNorm.contains(w))
+                            ++overlap;
+                    }
+                    if (overlap * 6 >= outWordsNorm.size() * 5)
+                        return QString();
+                }
+            }
+        }
+    }
+
+    // 2. Reject character-stutter gibberish (6+ identical consecutive letters/digits).
+    static const QRegularExpression kCharLoop(QStringLiteral(R"(([\p{L}\p{N}])\1{5,})"));
+    if (out.contains(kCharLoop)) {
+        out.remove(kCharLoop);
+        out = out.simplified();
+        if (out.isEmpty())
+            return QString();
+    }
+
+    // 3. Reject classic Whisper non-speech / subtitle phantom phrases.
+    const QString lowClean = stripPunctuationLower(out);
+    static const QStringList kHardPhantomSubstrings = {
+        QStringLiteral("amara org"),
+        QStringLiteral("subtitles by"),
+        QStringLiteral("captioned by"),
+        QStringLiteral("translated by"),
+        QStringLiteral("thanks for watching"),
+        QStringLiteral("thank you for watching"),
+        QStringLiteral("please subscribe"),
+        QStringLiteral("like and subscribe"),
+        QStringLiteral("subscribe to my channel"),
+        QStringLiteral("mbc news")
+    };
+    for (const QString& bad : kHardPhantomSubstrings) {
+        if (lowClean.contains(bad) && (confidence <= 0.0f || confidence < 0.75f))
+            return QString();
+    }
+
+    // 4. Reject ultra-low-confidence unintelligible output or low-confidence noise fillers.
+    if (confidence > 0.0f && confidence < 0.22f)
+        return QString();
+
+    static const QSet<QString> kSoftPhantomFillers = {
+        QStringLiteral("you"), QStringLiteral("thank you"), QStringLiteral("thanks"),
+        QStringLiteral("bye"), QStringLiteral("bye bye"), QStringLiteral("goodbye"),
+        QStringLiteral("okay"), QStringLiteral("ok"), QStringLiteral("hmm"),
+        QStringLiteral("hm"), QStringLiteral("um"), QStringLiteral("uh"),
+        QStringLiteral("oh"), QStringLiteral("yeah"), QStringLiteral("yes"),
+        QStringLiteral("no"), QStringLiteral("so"), QStringLiteral("the"),
+        QStringLiteral("\u0927\u0928\u094D\u092F\u0935\u093E\u0926"), // धन्यवाद
+        QStringLiteral("\u0936\u0941\u0915\u094D\u0930\u093F\u092F\u093E"), // शुक्रिया
+        QStringLiteral("\u0939\u092E\u094D\u092E") // हम्म
+    };
+    if (confidence > 0.0f && confidence < 0.36f && kSoftPhantomFillers.contains(lowClean))
+        return QString();
+
+    // 5. Collapse or reject intra-utterance repetition loops (e.g. "word word word", "phrase. phrase. phrase.").
+    QStringList words = out.split(QRegularExpression(QStringLiteral("\\s+")), Qt::SkipEmptyParts);
+    const int originalWordCount = words.size();
+    int droppedLoopWords = 0;
+
+    for (int gram = 12; gram >= 1; --gram) {
+        const int minRepeats = (gram == 1) ? 3 : (gram >= 4 ? 2 : 3);
+        int i = 0;
+        QStringList nextWords;
+        nextWords.reserve(words.size());
+        while (i < words.size()) {
+            if (i + gram * minRepeats <= words.size()) {
+                int reps = 1;
+                while (i + (reps + 1) * gram <= words.size()) {
+                    bool match = true;
+                    for (int k = 0; k < gram; ++k) {
+                        if (!wordsMatchNormalized(words[i + k], words[i + reps * gram + k])) {
+                            match = false;
+                            break;
+                        }
+                    }
+                    if (!match)
+                        break;
+                    ++reps;
+                }
+                if (reps >= minRepeats) {
+                    for (int k = 0; k < gram; ++k)
+                        nextWords.append(words[i + k]);
+                    droppedLoopWords += (reps - 1) * gram;
+                    i += reps * gram;
+                    continue;
+                }
+            }
+            nextWords.append(words[i]);
+            ++i;
+        }
+        words = nextWords;
+    }
+
+    // If most of the utterance was a repetition loop, nothing reliable was recognized -> emit nothing.
+    if (originalWordCount > 0 && droppedLoopWords > 0) {
+        const double loopRatio = static_cast<double>(droppedLoopWords) / originalWordCount;
+        if (loopRatio >= 0.50 || (droppedLoopWords >= 4 && confidence > 0.0f && confidence < 0.55f))
+            return QString();
+    }
+
+    out = words.join(QLatin1Char(' ')).trimmed();
+    return out;
 }
 
 bool WhisperDecoding::abortRequested(void* data)
@@ -462,6 +688,7 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
 
     // Locals populated inside the lock, used after it releases.
     QString result;
+    QString activeScriptPrompt;
     // S399 (FCR Pass 16, N-7): the token ids for the segments just produced.
     // Populated inside the lock and emitted after it releases, following the
     // same pattern as every other value this function hands out.
@@ -508,7 +735,7 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
         if (m_currentConfig.enableAdvancedVAD) {
             const bool speech = WhisperDecoding::sliceHoldsSpeech(pcm);
             loudnessHeardSpeech = speech;
-            if (!useSilero && !speech && !rawMode && !wholeUtterance) {
+            if (!useSilero && !speech && !rawMode) {
                 vadSilence = true;
                 // Lock releases at block exit; emit happens below.
             }
@@ -520,51 +747,62 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
         }
 
         if (!vadSilence) {
-            // Session 579 review (S-6): the presets' beam size now takes effect.
-            // Greedy decoding ignores beam_size, so beam search is chosen when the
-            // preset asks for a beam wider than 1 -- except for a held-back slice
-            // (Session 596 review, B-21): audio the recognizer kept back because
-            // the engine was busy, the real sign that it is behind the speaker;
-            // greedy decoding lets it catch up.
+            // Trim excess leading/trailing silence before sizing audio_ctx so
+            // short sentences do not waste 32-layer encoder passes on dead air.
+            if (!rawMode)
+                pcm = WhisperDecoding::trimSilenceMargins(pcm);
+
+            const bool isTurboModel = m_ctx && whisper_model_n_text_layer(m_ctx) <= 4;
             const long long sliceSamples = static_cast<long long>(pcm.size());
             const int presetBeamSize = qMax(1, m_currentConfig.whisperBeamSize);
-            // Session 604 review, Z-12: one rule for the strategy, the segment and
-            // the context -- a whole utterance keeps the preset's strategy.
             const WhisperDecoding::SliceDecoding decoding = WhisperDecoding::decodingFor(
                 presetBeamSize, heldBack, wholeUtterance, mods.testFlag(Qt::ControlModifier));
+
+            const bool useBeam = !isTurboModel && decoding.beamSearch;
             whisper_full_params params = m_lib.defaultParams(
-                decoding.beamSearch ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
+                useBeam ? WHISPER_SAMPLING_BEAM_SEARCH : WHISPER_SAMPLING_GREEDY);
             params.print_realtime = false;
             params.print_progress = false;
             params.print_special = false;
-            // Use physical core count capped at 8. QThread::idealThreadCount() returns
-            // logical cores on most platforms; halving approximates physical cores on
-            // HT/SMT systems. Whisper.cpp benchmarks show diminishing returns above ~8
-            // threads and slowdowns when exceeding physical core count (context-switching
-            // overhead). Minimum of 1 guards against zero on unusual hardware.
-            const int logicalCores = QThread::idealThreadCount();
-            const int physicalCoreEstimate = qMax(1, logicalCores > 1 ? logicalCores / 2 : logicalCores);
-            params.n_threads = qMin(physicalCoreEstimate, 8);
+            params.n_threads = WhisperDecoding::optimalThreadCount(QThread::idealThreadCount());
             params.translate = false;
-            params.single_segment = decoding.singleSegment;
-            // N-1 fix (Session 350): mods is initialized from the ctrlHeld function
-            // parameter (captured via GetAsyncKeyState on the GUI thread at dispatch).
-            // A command (Ctrl held) and a whole utterance are decoded without the
-            // previous text as context (decodingFor()); meta.ctrlHeld is set below.
+            // Turbo models (4 decoder layers) require native timestamp tokens to
+            // emit clean EOT at tight audio_ctx without repeating trailing clauses.
+            params.single_segment = isTurboModel ? false : decoding.singleSegment;
             params.no_context = decoding.noContext;
-            params.no_timestamps = true;
+            params.no_timestamps = isTurboModel ? false : true;
             params.max_len = 0;
-            // Session 579 review (S-5): 768 frames (15.36 s) for ordinary slices,
-            // the model's full window for longer ones. A slice can hold up to 30 s
-            // of audio that waited while the engine was busy, and everything after
-            // 15.36 s of it used to be skipped without a word.
             params.audio_ctx = WhisperDecoding::audioContextFor(sliceSamples);
-            const std::string languageStd = m_language.isEmpty() ? std::string("en") : m_language.toStdString();
+            const bool isHinglish = LanguageUtils::isHinglishCode(m_language);
+            const bool romanizedHinglish = m_hinglishRomanized.load(std::memory_order_relaxed);
+            const QString decodeLang = isHinglish ? QStringLiteral("hi")
+                : (m_language.isEmpty() ? QStringLiteral("en") : m_language);
+            const std::string languageStd = decodeLang.toStdString();
             params.language = languageStd.c_str();
             params.detect_language = false;
 
             // Apply adaptive configuration
             applyProcessingConfig(params);
+            params.suppress_blank = true;
+            params.suppress_nst = true;
+            params.no_speech_thold = 0.45f;
+
+            if (isTurboModel) {
+                params.strategy = WHISPER_SAMPLING_GREEDY;
+                params.greedy.best_of = 1;
+                params.temperature = 0.0f;
+                params.temperature_inc = 0.0f;
+            } else {
+                const bool isIndicOrHinglish = isHinglish
+                    || m_language.compare(QLatin1String("hi"), Qt::CaseInsensitive) == 0
+                    || m_language.compare(QLatin1String("mr"), Qt::CaseInsensitive) == 0
+                    || m_language.compare(QLatin1String("ne"), Qt::CaseInsensitive) == 0;
+                if (isIndicOrHinglish && !heldBack) {
+                    params.strategy = WHISPER_SAMPLING_BEAM_SEARCH;
+                    params.beam_search.beam_size = std::max(params.beam_search.beam_size, 2);
+                    params.temperature_inc = 0.2f;
+                }
+            }
             if (rawMode) {
                 params.strategy = WHISPER_SAMPLING_BEAM_SEARCH;
                 params.no_context = true;
@@ -595,10 +833,21 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
             const bool nonLatinLanguage = LanguageUtils::nonLatinLanguageCodes().contains(m_language.toLower());
             std::vector<whisper_token> tokens;
             std::string scriptPrompt;
-            if (nonLatinLanguage) {
+            if (isHinglish) {
                 params.no_context = true;
                 if (!rawMode) {
-                    scriptPrompt = DictationScript::initialPromptFor(m_language).toStdString();
+                    const QString p = DictationScript::initialPromptForHinglish(romanizedHinglish);
+                    activeScriptPrompt = p;
+                    scriptPrompt = p.toStdString();
+                    if (!scriptPrompt.empty())
+                        params.initial_prompt = scriptPrompt.c_str();
+                }
+            } else if (nonLatinLanguage) {
+                params.no_context = true;
+                if (!rawMode) {
+                    const QString p = DictationScript::initialPromptFor(m_language);
+                    activeScriptPrompt = p;
+                    scriptPrompt = p.toStdString();
                     if (!scriptPrompt.empty())
                         params.initial_prompt = scriptPrompt.c_str();
                 }
@@ -645,7 +894,14 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
                     vadSilence = true;
                 segments.reserve(n_segments);
                 for (int i = 0; i < n_segments; ++i) {
-                    segments.append(QString::fromStdString(m_lib.segmentText(m_ctx, i)));
+                    const QString segText = QString::fromStdString(m_lib.segmentText(m_ctx, i));
+                    if (!rawMode && m_lib.segmentNoSpeechProb) {
+                        const float nsp = m_lib.segmentNoSpeechProb(m_ctx, i);
+                        const int wordEst = segText.simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts).size();
+                        if (nsp > 0.65f || (wordEst <= 3 && nsp > 0.45f))
+                            continue;
+                    }
+                    segments.append(segText);
 
                     // S399 (FCR Pass 16, N-7): collect the token ids for the
                     // segment at the same point the text is read. The receiving
@@ -701,7 +957,8 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
                 // reported). One more decode with a wider search -- only for this slice,
                 // so every other slice keeps its speed -- and the result of that decode
                 // replaces the first. What is still in the wrong script is removed below.
-                if (!rawMode && nonLatinLanguage && DictationScript::containsWrongScript(result, m_language)) {
+                const bool enforceScript = nonLatinLanguage || isHinglish;
+                if (!rawMode && enforceScript && DictationScript::containsWrongScript(result, m_language)) {
                     whisper_full_params wider = params;
                     wider.strategy = WHISPER_SAMPLING_BEAM_SEARCH;
                     wider.beam_search.beam_size = std::max(wider.beam_search.beam_size, 5);
@@ -773,7 +1030,13 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
     // slice. Every one used to be deleted here, for every language. Only the stop
     // at the very end of a slice on the post-processed (Latin) path is removed.
     const bool nonLatin = LanguageUtils::nonLatinLanguageCodes().contains(m_language.toLower());
-    QString cleanedResult = WhisperDecoding::cleanedSliceText(result, rawMode, /*postProcessedPath=*/!nonLatin);
+    const bool isHinglish = LanguageUtils::isHinglishCode(m_language);
+    const bool romanizedHinglish = m_hinglishRomanized.load(std::memory_order_relaxed);
+    const bool bypassEnglishPostProcessor = nonLatin || isHinglish;
+    QString cleanedResult = WhisperDecoding::cleanedSliceText(result, rawMode, /*postProcessedPath=*/!bypassEnglishPostProcessor);
+    if (!rawMode) {
+        cleanedResult = WhisperDecoding::sanitizeTranscript(cleanedResult, activeScriptPrompt, confidence);
+    }
 
     if (rawMode) {
         if (!cleanedResult.isEmpty()) {
@@ -785,26 +1048,12 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
     }
     // NF-8: Use the shared 26-language set from LanguageUtils so WhisperWorker
     // and WhisperRecognizer always agree on which scripts bypass the English
-    // post-processor. Replaces the former local 16-language kNonLatinLangs set.
-    if (nonLatin) {
-        // For non-Latin scripts: emit raw Whisper output directly, bypassing
-        // the English-only post-processor and dedup pipeline.
-        // Note: cleanWhisperOutput() strips hallucination tokens (e.g. [BLANK_AUDIO])
-        // but does not apply Latin-specific homophone or capitalisation logic.
-        //
-        // Session 623 Pass 9 review, B-9: the customer's trained vocabulary is not
-        // Latin-only, and this branch used to return before the one place it is
-        // applied (OptimizedPostProcessor::processFull), after which the manager is
-        // told the result is already corrected. So a trained name was ignored in the
-        // 26 languages that take this branch and corrected in the other six, with no
-        // message. It is applied here at the same 0.7 threshold, before the text is
-        // remembered for the repetition check or handed on. The Latin post-processor
-        // stays bypassed, and so does the voice-command path.
-        // Session 624 Pass 9 review, SH-2 (Session 625): only letters of a different
-        // non-Latin script are removed (an English word, a number, punctuation, the
-        // joiners Indic spelling needs and line breaks all stay). If nothing usable
-        // is left the customer is told once per session, not shown nothing.
-        {
+    // post-processor. Hinglish also bypasses English homophone rewrites.
+    if (bypassEnglishPostProcessor) {
+        // For non-Latin scripts and Hinglish: strip any foreign scripts (e.g. stray Arabic/CJK)
+        // while keeping Devanagari + Latin, then transliterate Devanagari -> Romanized Hinglish
+        // when Romanized style is active.
+        if (nonLatin || isHinglish) {
             bool removedLetters = false;
             cleanedResult = DictationScript::enforce(cleanedResult, m_language, &removedLetters);
             if (removedLetters && !DictationScript::hasLetterOrNumber(cleanedResult)) {
@@ -814,6 +1063,16 @@ void WhisperWorker::transcribeWithTokens(const QByteArray& pcmBuffer, const QVec
                     emit noticeReady(tr("Could not write this in the selected script - try a clearer recording or choose another language."));
                 }
             }
+        }
+        if (isHinglish && romanizedHinglish && !cleanedResult.isEmpty()) {
+            cleanedResult = DictationScript::transliterateDevanagariToHinglish(cleanedResult);
+        }
+        if (!wholeUtterance && !mods.testFlag(Qt::ControlModifier)
+                && !cleanedResult.isEmpty()
+                && !m_antiRepetition->isGenuinelyNew(cleanedResult, m_lastEmittedText)) {
+            emit resultReady(QStringLiteral(""), true);
+            finishSlice();
+            return;
         }
         if (!cleanedResult.isEmpty()) {
             m_antiRepetition->addSegment(cleanedResult);

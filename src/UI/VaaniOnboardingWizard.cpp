@@ -8,6 +8,7 @@
 #include "Settings/VaaniHotkeyCaptureField.h"
 #include "Settings/VaaniSettingsStore.h"
 #include "Settings/VaaniSettingsStyle.h"
+#include "UI/VaaniModelInfoCard.h"
 #include "Utils/LanguageUtils.h"
 #include "Utils/VaaniBrandIcon.h"
 
@@ -139,59 +140,21 @@ void VaaniOnboardingWizard::buildPages()
     {
         QVBoxLayout* lay = nullptr;
         auto* card = makeCard(this, &lay);
-        auto* pageTitle = new QLabel(QStringLiteral("Speech models"), card);
-        pageTitle->setObjectName(QStringLiteral("vaaniOnboardingPageTitle"));
-        lay->addWidget(pageTitle);
-        auto* hint = new QLabel(
-            QStringLiteral(
-                "One-time download from Hugging Face. Default: %1.")
-                .arg(Vaani::defaultModelOffer().whisperFileName),
-            card);
-        hint->setWordWrap(true);
-        hint->setObjectName(QStringLiteral("vaaniOnboardingBody"));
-        lay->addWidget(hint);
-        m_modelCombo = new QComboBox(card);
-        for (const Vaani::ModelOffer& offer : Vaani::modelCatalog())
-            m_modelCombo->addItem(Vaani::formatModelChoiceLabel(offer), offer.id);
-        lay->addWidget(m_modelCombo);
-        m_downloadStatus = new QLabel(card);
-        m_downloadStatus->setWordWrap(true);
-        m_downloadStatus->setObjectName(QStringLiteral("vaaniOnboardingBody"));
-        lay->addWidget(m_downloadStatus);
-        m_progress = new QProgressBar(card);
-        m_progress->setTextVisible(true);
-        lay->addWidget(m_progress);
-        m_downloadBtn = new QPushButton(QStringLiteral("Download"), card);
-        m_downloadBtn->setObjectName(QStringLiteral("vaaniPrimaryButton"));
-        m_downloadBtn->setCursor(Qt::PointingHandCursor);
-        connect(m_downloadBtn, &QPushButton::clicked, this, &VaaniOnboardingWizard::startDownload);
-        lay->addWidget(m_downloadBtn, 0, Qt::AlignLeft);
-        lay->addStretch();
-        auto* page = new QWidget(this);
-        auto* wrap = new QVBoxLayout(page);
-        wrap->setContentsMargins(0, 0, 0, 0);
-        wrap->addWidget(card);
-        m_stack->addWidget(page);
-    }
-
-    {
-        QVBoxLayout* lay = nullptr;
-        auto* card = makeCard(this, &lay);
         auto* pageTitle = new QLabel(QStringLiteral("Primary languages"), card);
         pageTitle->setObjectName(QStringLiteral("vaaniOnboardingPageTitle"));
         lay->addWidget(pageTitle);
 
         auto* hint = new QLabel(
             QStringLiteral(
-                "Select the languages you speak. These will appear in your system tray context menu "
-                "for quick 1-click switching."),
+                "Select the languages you speak (including Hindi, Marathi, or Hinglish). "
+                "Vaani will recommend the best offline model for them and pin them to your tray menu."),
             card);
         hint->setWordWrap(true);
         hint->setObjectName(QStringLiteral("vaaniOnboardingBody"));
         lay->addWidget(hint);
 
         m_langSearch = new QLineEdit(card);
-        m_langSearch->setPlaceholderText(QStringLiteral("Search languages (e.g. English, Hindi, Spanish)..."));
+        m_langSearch->setPlaceholderText(QStringLiteral("Search languages (e.g. Hinglish, Hindi, Marathi, English)..."));
         m_langSearch->setClearButtonEnabled(true);
         lay->addWidget(m_langSearch);
 
@@ -200,15 +163,13 @@ void VaaniOnboardingWizard::buildPages()
         m_langList->setMinimumHeight(150);
         m_langList->setMaximumHeight(190);
 
+        const QStringList existingPrimary = m_store ? m_store->primaryLanguages() : QStringList{ QStringLiteral("en") };
         const auto allLanguages = LanguageUtils::allSupportedLanguagesSorted();
         for (const auto& pair : allLanguages) {
             auto* item = new QListWidgetItem(pair.first, m_langList);
             item->setData(Qt::UserRole, pair.second);
             item->setFlags(item->flags() | Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
-            if (pair.second == QLatin1String("en"))
-                item->setCheckState(Qt::Checked);
-            else
-                item->setCheckState(Qt::Unchecked);
+            item->setCheckState(existingPrimary.contains(pair.second) ? Qt::Checked : Qt::Unchecked);
         }
         lay->addWidget(m_langList);
 
@@ -234,6 +195,44 @@ void VaaniOnboardingWizard::buildPages()
             updateDefaultLangCombo();
         });
 
+        auto* page = new QWidget(this);
+        auto* wrap = new QVBoxLayout(page);
+        wrap->setContentsMargins(0, 0, 0, 0);
+        wrap->addWidget(card);
+        m_stack->addWidget(page);
+    }
+
+    {
+        QVBoxLayout* lay = nullptr;
+        auto* card = makeCard(this, &lay);
+        auto* pageTitle = new QLabel(QStringLiteral("Speech models"), card);
+        pageTitle->setObjectName(QStringLiteral("vaaniOnboardingPageTitle"));
+        lay->addWidget(pageTitle);
+        auto* hint = new QLabel(
+            QStringLiteral("100% offline download from Hugging Face. Choose based on your languages and CPU speed."),
+            card);
+        hint->setWordWrap(true);
+        hint->setObjectName(QStringLiteral("vaaniOnboardingBody"));
+        lay->addWidget(hint);
+        m_modelCombo = new QComboBox(card);
+        connect(m_modelCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this,
+                [this](int) { updateModelStatusAndCard(); });
+        lay->addWidget(m_modelCombo);
+        m_modelInfoCard = new VaaniModelInfoCard(card);
+        lay->addWidget(m_modelInfoCard);
+        m_downloadStatus = new QLabel(card);
+        m_downloadStatus->setWordWrap(true);
+        m_downloadStatus->setObjectName(QStringLiteral("vaaniOnboardingBody"));
+        lay->addWidget(m_downloadStatus);
+        m_progress = new QProgressBar(card);
+        m_progress->setTextVisible(true);
+        lay->addWidget(m_progress);
+        m_downloadBtn = new QPushButton(QStringLiteral("Download"), card);
+        m_downloadBtn->setObjectName(QStringLiteral("vaaniPrimaryButton"));
+        m_downloadBtn->setCursor(Qt::PointingHandCursor);
+        connect(m_downloadBtn, &QPushButton::clicked, this, &VaaniOnboardingWizard::startDownload);
+        lay->addWidget(m_downloadBtn, 0, Qt::AlignLeft);
+        lay->addStretch();
         auto* page = new QWidget(this);
         auto* wrap = new QVBoxLayout(page);
         wrap->setContentsMargins(0, 0, 0, 0);
@@ -350,37 +349,89 @@ void VaaniOnboardingWizard::refreshMicrophones()
     }
 }
 
+QStringList VaaniOnboardingWizard::checkedLanguageCodes() const
+{
+    QStringList codes;
+    if (m_langList) {
+        for (int i = 0; i < m_langList->count(); ++i) {
+            const QListWidgetItem* it = m_langList->item(i);
+            if (it->checkState() == Qt::Checked) {
+                const QString c = it->data(Qt::UserRole).toString();
+                if (!c.isEmpty() && !codes.contains(c))
+                    codes.append(c);
+            }
+        }
+    }
+    if (codes.isEmpty())
+        codes.append(QStringLiteral("en"));
+    return codes;
+}
+
 void VaaniOnboardingWizard::refreshModelPage()
 {
     if (!m_store || !m_modelCombo)
         return;
-    const int idx = m_modelCombo->findData(m_store->selectedModelId());
-    if (idx >= 0)
-        m_modelCombo->setCurrentIndex(idx);
-    else {
-        const Vaani::ModelOffer def = Vaani::defaultModelOffer();
-        const int defIdx = m_modelCombo->findData(def.id);
-        if (defIdx >= 0)
-            m_modelCombo->setCurrentIndex(defIdx);
+
+    const Vaani::ModelRecommendation rec =
+        Vaani::recommendModelForLanguages(checkedLanguageCodes());
+
+    m_modelCombo->blockSignals(true);
+    m_modelCombo->clear();
+    for (const Vaani::ModelOffer& offer : Vaani::modelCatalog()) {
+        m_modelCombo->addItem(
+            Vaani::formatModelChoiceLabel(offer, offer.id == rec.modelId), offer.id);
     }
 
-    m_modelReady = Vaani::isModelInstalled(m_modelCombo->currentData().toString());
+    int targetIdx = m_modelCombo->findData(rec.modelId);
+    if (targetIdx < 0)
+        targetIdx = m_modelCombo->findData(m_store->selectedModelId());
+    if (targetIdx < 0)
+        targetIdx = m_modelCombo->findData(Vaani::defaultModelOffer().id);
+    if (targetIdx >= 0)
+        m_modelCombo->setCurrentIndex(targetIdx);
+    m_modelCombo->blockSignals(false);
+
+    updateModelStatusAndCard();
+}
+
+void VaaniOnboardingWizard::updateModelStatusAndCard()
+{
+    if (!m_modelCombo)
+        return;
+
+    const QString selectedId = m_modelCombo->currentData().toString();
+    const Vaani::ModelOffer offer = Vaani::offerById(selectedId);
+    const Vaani::ModelRecommendation rec =
+        Vaani::recommendModelForLanguages(checkedLanguageCodes());
+
+    if (m_modelInfoCard)
+        m_modelInfoCard->updateInfo(offer, rec);
+
+    m_modelReady = Vaani::isModelInstalled(selectedId);
     if (m_modelReady) {
+        m_downloadStatus->setObjectName(QStringLiteral("vaaniOnboardingBody"));
         m_downloadStatus->setText(QStringLiteral("Models are installed and ready."));
         m_progress->setRange(0, 1);
         m_progress->setValue(1);
         m_progress->setFormat(QStringLiteral("100%"));
-        if (m_downloadBtn)
+        if (m_downloadBtn) {
             m_downloadBtn->setEnabled(false);
+            m_downloadBtn->setText(QStringLiteral("Installed"));
+        }
     } else {
+        m_downloadStatus->setObjectName(QStringLiteral("vaaniOnboardingBody"));
         m_downloadStatus->setText(
-            QStringLiteral("Requires an internet connection. Whisper and Silero VAD will be downloaded."));
+            QStringLiteral("Requires an internet connection once. %1 + Silero VAD will be downloaded.")
+                .arg(offer.whisperFileName));
         m_progress->setRange(0, 100);
         m_progress->setValue(0);
         m_progress->setFormat(QStringLiteral("%p%"));
-        if (m_downloadBtn)
+        if (m_downloadBtn) {
             m_downloadBtn->setEnabled(true);
+            m_downloadBtn->setText(QStringLiteral("Download"));
+        }
     }
+    updateNav();
 }
 
 void VaaniOnboardingWizard::startDownload()
@@ -488,14 +539,17 @@ void VaaniOnboardingWizard::goBack()
 
 void VaaniOnboardingWizard::goNext()
 {
-    if (m_page == 1 && !m_modelReady) {
+    if (m_page == 1) {
+        saveLanguagesFromOnboarding();
+        refreshModelPage();
+    }
+
+    if (m_page == 2 && !m_modelReady) {
         m_downloadStatus->setObjectName(QStringLiteral("vaaniRefusalLabel"));
-        m_downloadStatus->setText(QStringLiteral("Download the speech models before continuing."));
+        m_downloadStatus->setText(QStringLiteral("Download the speech model before continuing."));
         return;
     }
 
-    if (m_page == 2)
-        saveLanguagesFromOnboarding();
     if (m_page == 3 && m_micCombo && m_store)
         m_store->setMicrophoneEndpointId(m_micCombo->currentData().toString());
     if (m_page == 4 && m_hotkeyField && m_store)

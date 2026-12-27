@@ -8,6 +8,7 @@
 namespace {
 constexpr char kLanguageGroup[] = "Language";
 constexpr char kDictationLanguageKey[] = "DictationLanguage";
+constexpr char kHinglishStyleKey[] = "HinglishStyle";
 constexpr char kMicrophoneGroup[] = "Microphone";
 constexpr char kSelectedDeviceIdKey[] = "SelectedDeviceId";
 constexpr char kInjectionGroup[] = "Injection";
@@ -67,6 +68,20 @@ QString indicatorToStorage(VaaniSettingsStore::ListeningIndicator mode)
         break;
     }
     return QStringLiteral("TrayIcon");
+}
+
+VaaniSettingsStore::HinglishStyle hinglishStyleFromStorage(const QString& name)
+{
+    if (name.compare(QStringLiteral("MixedDevanagari"), Qt::CaseInsensitive) == 0)
+        return VaaniSettingsStore::HinglishStyle::MixedDevanagari;
+    return VaaniSettingsStore::HinglishStyle::Romanized;
+}
+
+QString hinglishStyleToStorage(VaaniSettingsStore::HinglishStyle style)
+{
+    return style == VaaniSettingsStore::HinglishStyle::MixedDevanagari
+        ? QStringLiteral("MixedDevanagari")
+        : QStringLiteral("Romanized");
 }
 
 VaaniHotkey hotkeyFromStorage(const QString& stored)
@@ -251,6 +266,19 @@ void VaaniSettingsStore::setListeningIndicator(ListeningIndicator mode)
     emit listeningIndicatorChanged(mode);
 }
 
+VaaniSettingsStore::HinglishStyle VaaniSettingsStore::hinglishStyle() const
+{
+    return m_hinglishStyle;
+}
+
+void VaaniSettingsStore::setHinglishStyle(HinglishStyle style)
+{
+    if (m_hinglishStyle == style)
+        return;
+    m_hinglishStyle = style;
+    emit hinglishStyleChanged(style);
+}
+
 void VaaniSettingsStore::setKeystrokeFallbackOnPasteFailure(bool enabled)
 {
     if (m_keystrokeFallback == enabled)
@@ -269,6 +297,8 @@ void VaaniSettingsStore::load()
             .toString();
     const QString primaryLangsVal =
         settings.value(QLatin1String("PrimaryLanguages")).toString();
+    m_hinglishStyle = hinglishStyleFromStorage(
+        settings.value(QLatin1String(kHinglishStyleKey), QStringLiteral("Romanized")).toString());
     settings.endGroup();
     const QString code = LanguageUtils::languageCodeFromDisplay(displayLang);
     if (!code.isEmpty())
@@ -331,6 +361,7 @@ void VaaniSettingsStore::save()
     settings.setValue(QLatin1String(kDictationLanguageKey),
                       LanguageUtils::displayFromLanguageCode(m_dictationLanguage));
     settings.setValue(QLatin1String("PrimaryLanguages"), m_primaryLanguages.join(QLatin1Char(',')));
+    settings.setValue(QLatin1String(kHinglishStyleKey), hinglishStyleToStorage(m_hinglishStyle));
     settings.endGroup();
 
     settings.beginGroup(QString::fromLatin1(kMicrophoneGroup));

@@ -43,6 +43,7 @@ public:
     void cancel();
     void setDictationLanguage(const QString& lang);
     QString getDictationLanguage() const;
+    void setHinglishRomanized(bool romanized);
     void setProcessingMode(ProcessingMode mode);
     void setAdaptiveProcessingEnabled(bool enabled);
     void setNotificationsEnabled(bool enabled);

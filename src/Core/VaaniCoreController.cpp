@@ -68,6 +68,11 @@ VaaniCoreController::VaaniCoreController(QObject* parent)
             [this](const QString& code) {
                 m_speechManager->setDictationLanguage(code);
             });
+    connect(m_settings, &VaaniSettingsStore::hinglishStyleChanged, this,
+            [this](VaaniSettingsStore::HinglishStyle style) {
+                m_speechManager->setHinglishRomanized(
+                    style == VaaniSettingsStore::HinglishStyle::Romanized);
+            });
     connect(m_settings, &VaaniSettingsStore::microphoneEndpointChanged, this,
             [this](const QString& id) {
                 m_speechManager->setPreferredMicrophone(id);
@@ -248,7 +253,9 @@ void VaaniCoreController::finishEngineLoadFromWorker(bool initializeOk,
         if (m_pttPendingAfterLoad) {
             m_pttPendingAfterLoad = false;
             m_holdTailTimer->stop();
-            beginExternalDictation();
+            m_bufferedHoldParts.clear();
+            if (beginExternalDictation())
+                m_pttHoldPendingRelease = true;
         }
     } else {
         const QString detail =
@@ -264,6 +271,8 @@ void VaaniCoreController::applySettingsToSpeechEngine()
     if (!m_speechManager->isInitialized())
         return;
     m_speechManager->setDictationLanguage(m_settings->dictationLanguageCode());
+    m_speechManager->setHinglishRomanized(
+        m_settings->hinglishStyle() == VaaniSettingsStore::HinglishStyle::Romanized);
     m_speechManager->setPreferredMicrophone(m_settings->microphoneEndpointId());
 }
 
@@ -298,7 +307,9 @@ void VaaniCoreController::cancelExternalDictation()
 {
     m_handsFreeSession = false;
     m_pttSessionActive = false;
+    m_pttHoldPendingRelease = false;
     m_trayToggleSession = false;
+    m_bufferedHoldParts.clear();
     m_holdTailTimer->stop();
     m_speechManager->cancel();
     setDictationHudPhase(VaaniDictationHudPhase::Hidden);
@@ -326,11 +337,14 @@ void VaaniCoreController::onHoldStarted()
         return;
     }
     m_holdTailTimer->stop();
-    beginExternalDictation();
+    m_bufferedHoldParts.clear();
+    if (beginExternalDictation())
+        m_pttHoldPendingRelease = true;
 }
 
 void VaaniCoreController::onHoldEnded()
 {
+    m_pttHoldPendingRelease = false;
     if (m_pttSessionActive || (m_speechManager && m_speechManager->isRunning())) {
         setDictationHudPhase(VaaniDictationHudPhase::Transcribing);
     }
@@ -344,6 +358,7 @@ void VaaniCoreController::onHoldCancelled()
 
 void VaaniCoreController::onHoldToggled()
 {
+    m_pttHoldPendingRelease = false;
     m_handsFreeSession = true;
     updateTrayStatus();
     qInfo() << "[Vaani] Hands-free dictation (PTT toggle)";
@@ -459,11 +474,22 @@ void VaaniCoreController::onRecognizerResult(const QString& text, bool isFinal,
         return;
 
     if (isFinal) {
+        const QString trimmed = text.trimmed();
+        if (m_pttHoldPendingRelease) {
+            if (!trimmed.isEmpty())
+                m_bufferedHoldParts.append(trimmed);
+            return;
+        }
         setDictationHudPhase(VaaniDictationHudPhase::Transcribing);
         m_partialInjectTimer->stop();
         m_pendingPartialInject.clear();
         m_lastInjectedPartial.clear();
-        m_historyStore->addItem(text.trimmed(), m_settings->dictationLanguageCode());
+        if (!m_bufferedHoldParts.isEmpty()) {
+            if (!trimmed.isEmpty())
+                m_bufferedHoldParts.append(trimmed);
+            return;
+        }
+        m_historyStore->addItem(trimmed, m_settings->dictationLanguageCode());
         m_textInjector->enqueueFinalPhrase(text);
         return;
     }
@@ -504,8 +530,9 @@ void VaaniCoreController::onRecognitionSessionStopped()
 
     const RecognitionOwner finishing = m_speechManager ? m_speechManager->finishingOwner()
                                                        : RecognitionOwner::None;
-    if (finishing == RecognitionOwner::FloatingBar) {
-        setDictationHudPhase(VaaniDictationHudPhase::Transcribing);
+    if (finishing == RecognitionOwner::FloatingBar || !m_bufferedHoldParts.isEmpty()) {
+        if (finishing == RecognitionOwner::FloatingBar)
+            setDictationHudPhase(VaaniDictationHudPhase::Transcribing);
         return;
     }
 
@@ -517,6 +544,30 @@ void VaaniCoreController::onSessionFinished(RecognitionOwner owner)
 {
     if (owner != RecognitionOwner::FloatingBar)
         return;
+
+    m_pttHoldPendingRelease = false;
+    if (!m_bufferedHoldParts.isEmpty()) {
+        QStringList deduped;
+        deduped.reserve(m_bufferedHoldParts.size());
+        for (const QString& part : m_bufferedHoldParts) {
+            if (!part.isEmpty() && (deduped.isEmpty()
+                    || deduped.last().compare(part, Qt::CaseInsensitive) != 0)) {
+                deduped.append(part);
+            }
+        }
+        const QString combined = deduped.join(QLatin1Char(' ')).trimmed();
+        m_bufferedHoldParts.clear();
+        if (!combined.isEmpty()) {
+            m_historyStore->addItem(combined, m_settings->dictationLanguageCode());
+            m_textInjector->enqueueFinalPhrase(combined);
+            setDictationHudPhase(VaaniDictationHudPhase::Hidden);
+            QTimer::singleShot(500, this, [this]() {
+                if (!isTrayDictationActive() && m_hudPhase == VaaniDictationHudPhase::Hidden)
+                    m_textInjector->setExternalDictationSessionActive(false);
+            });
+            return;
+        }
+    }
 
     m_textInjector->setExternalDictationSessionActive(false);
     setDictationHudPhase(VaaniDictationHudPhase::Hidden);

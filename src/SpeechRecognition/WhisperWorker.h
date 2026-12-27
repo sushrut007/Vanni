@@ -22,7 +22,11 @@ namespace WhisperDecoding {
 
 // One frame of the model's audio context is 20 ms: 320 samples at 16 kHz.
 inline constexpr int kSamplesPerAudioCtxFrame = 320;
-// The short window read for ordinary slices: 768 frames = 15.36 s.
+// Tight dynamic encoder context: minimum 160 frames (3.2 s), safety tail margin
+// 32 frames (640 ms), rounded up to 32-frame SIMD alignment, full window (0) past 27.5 s.
+inline constexpr int kMinAudioCtxFrames = 160;
+inline constexpr int kMarginAudioCtxFrames = 32;
+inline constexpr int kMaxDynamicAudioCtxFrames = 1376;
 inline constexpr int kShortAudioCtxFrames = 768;
 inline constexpr int kShortAudioCtxSamples = kShortAudioCtxFrames * kSamplesPerAudioCtxFrame;
 
@@ -34,20 +38,38 @@ float geometricMeanConfidence(const std::vector<int>& tokenIds,
                               const std::vector<float>& probabilities,
                               int eotToken);
 
-// True when the slice is longer than the short window, so the model's full window
-// must be read. (Session 596 review, B-21: this is about the WINDOW only. It used
-// to double as the test for "held", and no slice can be this long -- the recognizer
-// sends at 15 s in 1,024-sample blocks, 15.06 s at most -- so that test never fired.)
 constexpr bool needsFullAudioWindow(long long samples) noexcept
 {
-    return samples > kShortAudioCtxSamples;
+    return samples > static_cast<long long>(kMaxDynamicAudioCtxFrames) * kSamplesPerAudioCtxFrame;
 }
 
-// The audio context for a slice: the short window up to 15.36 s, the model's
-// full window (0) beyond it, so nothing after 15.36 s of a long slice is skipped.
+// Dynamic encoder context sized tightly to the actual audio length (rounded to 32
+// frames) so short utterances do not waste 32-layer encoder passes on padded silence.
 constexpr int audioContextFor(long long samples) noexcept
 {
-    return needsFullAudioWindow(samples) ? 0 : kShortAudioCtxFrames;
+    if (samples <= 0)
+        return kMinAudioCtxFrames;
+    const long long rawFrames = (samples + kSamplesPerAudioCtxFrame - 1) / kSamplesPerAudioCtxFrame;
+    if (rawFrames >= kMaxDynamicAudioCtxFrames)
+        return 0;
+    const long long padded = rawFrames + kMarginAudioCtxFrames;
+    const int aligned = static_cast<int>(((padded + 31) / 32) * 32);
+    return aligned < kMinAudioCtxFrames ? kMinAudioCtxFrames : (aligned > 1500 ? 0 : aligned);
+}
+
+// Trim excess leading/trailing dead air while preserving 150 ms lead and 350 ms tail
+// margins (and a 1.0 s minimum length) so Whisper still gets clean EOT cues.
+std::vector<float> trimSilenceMargins(const std::vector<float>& pcm);
+
+// Optimal CPU thread count for GGML on hyperthreaded vs non-HT processors.
+constexpr int optimalThreadCount(int logicalCores) noexcept
+{
+    if (logicalCores <= 1)
+        return 1;
+    if (logicalCores <= 4)
+        return logicalCores;
+    const int target = (logicalCores * 3) / 4;
+    return target < 4 ? 4 : (target > 8 ? 8 : target);
 }
 
 // Beam search when the preset asks for a beam wider than 1, except for a held-back
@@ -101,6 +123,10 @@ bool abortRequested(void* data);
 // (raw) text and the non-Latin path keep Whisper's stops as they are.
 QString cleanedSliceText(const QString& whisperText, bool rawMode, bool postProcessedPath);
 
+// Rejects prompt echoes, silence hallucinations, ultra-low-confidence gibberish,
+// and collapses or discards decoder repetition loops when nothing was recognized.
+QString sanitizeTranscript(const QString& text, const QString& activePrompt, float confidence);
+
 // Copy a processing preset into the decoding parameters: its beam size, the
 // no-speech threshold for its voice-activity setting, temperature 0, and no
 // token limit (Session 579 review, S-3).
@@ -130,6 +156,7 @@ struct WhisperCalls {
     whisper_token (*tokenId)(whisper_context*, int, int) = nullptr;
     float (*tokenP)(whisper_context*, int, int) = nullptr;
     whisper_token (*tokenEot)(whisper_context*) = nullptr;
+    float (*segmentNoSpeechProb)(whisper_context*, int) = nullptr;
     // True when the library loads the file as a Silero model.
     bool (*sileroLoads)(const std::string&) = nullptr;
 
@@ -170,6 +197,7 @@ public slots:
                               bool wholeUtterance = false);
     void transcribe(const QByteArray& pcmBuffer);
     void setRawMode(bool enabled);
+    void setHinglishRomanized(bool romanized);
     // FCR S472 (A1): let held audio go, at a session boundary only. A slot
     // rather than a private helper because the recogniser has to be able to say
     // "the customer has stopped" from its own thread -- and because keeping it
@@ -224,6 +252,7 @@ private:
     std::atomic<bool> m_abortRequested{ false };
     mutable std::mutex m_contextMutex;
     std::atomic<bool> m_rawMode{ false };
+    std::atomic<bool> m_hinglishRomanized{ true };
     // Enhanced components
     std::unique_ptr<AdvancedNoiseReduction> m_noiseReduction;
     std::unique_ptr<AntiRepetitionManager> m_antiRepetition;

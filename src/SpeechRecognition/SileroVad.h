@@ -48,9 +48,9 @@ inline constexpr char kModelFileName[] = "ggml-silero-v6.2.0.bin";
 
 // The review's values: Silero's own threshold; 100 ms of speech is enough, so
 // "no" and "yes" are kept; 100 ms of padding around what it finds.
-inline constexpr float kThreshold = 0.5f;
-inline constexpr int kMinSpeechMs = 100;
-inline constexpr int kSpeechPadMs = 100;
+inline constexpr float kThreshold = 0.55f;
+inline constexpr int kMinSpeechMs = 150;
+inline constexpr int kSpeechPadMs = 120;
 
 // Where the model is. The speech model is loaded from a copy the first start
 // makes in the application data folder; that copy has no Silero file beside it.

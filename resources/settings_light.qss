@@ -422,3 +422,33 @@ QMessageBox QPushButton:default {
 QMessageBox QPushButton:default:hover {
     background-color: #1d4ed8;
 }
+
+/* Handy-style Model Rating Card */
+QFrame#vaaniModelInfoCard {
+    background-color: #f8fafc;
+    border: 1px solid #dce1e8;
+    border-radius: 8px;
+}
+
+QLabel#vaaniRecommendBadge {
+    background-color: #dbeafe;
+    color: #1d4ed8;
+    border: 1px solid #bfdbfe;
+    border-radius: 5px;
+    padding: 3px 8px;
+    font-size: 11px;
+    font-weight: 600;
+}
+
+QProgressBar.vaaniRatingBar {
+    background-color: #e2e8f0;
+    border: none;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
+}
+
+QProgressBar.vaaniRatingBar::chunk {
+    background-color: #2563eb;
+    border-radius: 3px;
+}

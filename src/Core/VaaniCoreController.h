@@ -127,10 +127,12 @@ private:
     QString m_engineError;
     bool m_handsFreeSession = false;
     bool m_pttSessionActive = false;
+    bool m_pttHoldPendingRelease = false;
     bool m_trayToggleSession = false;
     TrayStatus m_trayStatus = TrayStatus::Loading;
     bool m_pttPendingAfterLoad = false;
     QString m_pendingPartialInject;
     QString m_lastInjectedPartial;
+    QStringList m_bufferedHoldParts;
     VaaniDictationHudPhase m_hudPhase = VaaniDictationHudPhase::Hidden;
 };

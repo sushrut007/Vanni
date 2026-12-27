@@ -18,6 +18,12 @@ public:
     };
     Q_ENUM(ListeningIndicator)
 
+    enum class HinglishStyle {
+        Romanized,
+        MixedDevanagari,
+    };
+    Q_ENUM(HinglishStyle)
+
     explicit VaaniSettingsStore(QObject* parent = nullptr);
 
     QString dictationLanguageCode() const;
@@ -56,6 +62,9 @@ public:
     ListeningIndicator listeningIndicator() const;
     void setListeningIndicator(ListeningIndicator mode);
 
+    HinglishStyle hinglishStyle() const;
+    void setHinglishStyle(HinglishStyle style);
+
     void load();
     void save();
 
@@ -70,6 +79,7 @@ signals:
     void selectedModelIdChanged(const QString& id);
     void uiThemeChanged(Vaani::UiTheme theme);
     void listeningIndicatorChanged(VaaniSettingsStore::ListeningIndicator mode);
+    void hinglishStyleChanged(VaaniSettingsStore::HinglishStyle style);
 
 private:
     QString m_dictationLanguage = QStringLiteral("en");
@@ -84,4 +94,5 @@ private:
     bool m_onboardingSkipped = false;
     Vaani::UiTheme m_uiTheme = Vaani::UiTheme::Dark;
     ListeningIndicator m_listeningIndicator = ListeningIndicator::StatusPill;
+    HinglishStyle m_hinglishStyle = HinglishStyle::Romanized;
 };

@@ -68,6 +68,7 @@ public:
     void updateProcessingConfig(const ProcessingConfig& config) override;
     void reset() override;
     void setRawMode(bool enabled) override;
+    void setHinglishRomanized(bool romanized);
     LanguageDetector* getLanguageDetector() const;
 
     // Empty result threshold
@@ -140,6 +141,7 @@ private:
     QString m_modelPath;
     whisper_context* m_ctx = nullptr;
     QString m_language = "en";
+    bool m_hinglishRomanized = true;
     std::atomic<bool> m_isRunning{ false };
     // Session 596 review (B-3, B-7, B-21): the speech buffer and every decision
     // about where it is cut. Guarded by m_mutex like the rest of this state.

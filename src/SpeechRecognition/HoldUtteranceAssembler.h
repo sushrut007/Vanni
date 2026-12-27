@@ -43,11 +43,15 @@ public:
     // Inside the speech model's 30-second window, with room for the padding the
     // model adds itself.
     static constexpr int kMaxPartMs = 28000;
+    // Dispatch an already-completed clause early during a long hold once the buffer
+    // reaches this length AND a natural pause has been followed by new speech, so the
+    // background worker pre-encodes it while the user keeps speaking.
+    static constexpr int kEarlyPausePartMs = 3500;
     // The shortest pause a part may be cut at -- the slicer's silence tail.
     static constexpr int kPauseMs = SpeechSliceAssembler::kSilenceTailMs;
     // Silence kept in front of the first speech: the start of a soft first word
     // may read as silence in its own block.
-    static constexpr int kLeadInMs = SpeechSliceAssembler::kSilenceTailMs;
+    static constexpr int kLeadInMs = 150;
 
     // A new hold: nothing carried over.
     void reset() noexcept;
